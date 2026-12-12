@@ -1,117 +1,109 @@
-{%- if comments -%}
-/**
- * Include the Geode headers.
- */
-{% endif -%}
 #include <Geode/Geode.hpp>
-{% if comments %}
-/**
- * Brings cocos2d and all Geode namespaces to the current scope.
- */
-{%- endif %}
+#include <Geode/modify/GJBaseGameLayer.hpp>
+#include <Geode/modify/PlayLayer.hpp>
+#include <Geode/modify/PauseLayer.hpp>
+#include <fstream>
+#include <vector>
+#include <chrono>
+#include <filesystem>
+
 using namespace geode::prelude;
-{% if comments %}
-/**
- * `$modify` lets you extend and modify GD's classes.
- * To hook a function in Geode, simply $modify the class
- * and write a new function definition with the signature of
- * the function you want to hook.
- *
- * Here we use the overloaded `$modify` macro to set our own class name,
- * so that we can use it for button callbacks.
- *
- * Notice the header being included, you *must* include the header for
- * the class you are modifying, or you will get a compile error.
- *
- * Another way you could do this is like this:
- *
- * struct MyMenuLayer : Modify<MyMenuLayer, MenuLayer> {};
- */
-{%- endif %}
-#include <Geode/modify/MenuLayer.hpp>
-class $modify(MyMenuLayer, MenuLayer) {
-{%- if comments %}
-	/**
-	 * Typically classes in GD are initialized using the `init` function, (though not always!),
-	 * so here we use it to add our own button to the bottom menu.
-	 *
-	 * Note that for all hooks, your signature has to *match exactly*,
-	 * `void init()` would not place a hook!
-	*/
-{%- endif %}
-	bool init() {
-{%- if comments %}
-		/**
-		 * We call the original init function so that the
-		 * original class is properly initialized.
-		 */
-{%- endif %}
-		if (!MenuLayer::init()) {
-			return false;
-		}
-{% if comments %}
-		/**
-		 * You can use methods from the `geode::log` namespace to log messages to the console,
-		 * being useful for debugging and such. See this page for more info about logging:
-		 * https://docs.geode-sdk.org/tutorials/logging
-		*/
-{%- endif %}
-		log::debug("Hello from my MenuLayer::init hook! This layer has {} children.", this->getChildrenCount());
-{% if comments %}
-		/**
-		 * See this page for more info about buttons
-		 * https://docs.geode-sdk.org/tutorials/buttons
-		*/
-{%- endif %}
-		auto myButton = CCMenuItemSpriteExtra::create(
-			CCSprite::createWithSpriteFrameName("GJ_likeBtn_001.png"),
-			this,
-{%- if comments %}
-			/**
-			 * Here we use the name we set earlier for our modify class.
-			*/
-{%- endif %}
-			menu_selector(MyMenuLayer::onMyButton)
-		);
-{% if comments %}
-		/**
-		 * Here we access the `bottom-menu` node by its ID, and add our button to it.
-		 * Node IDs are a Geode feature, see this page for more info about it:
-		 * https://docs.geode-sdk.org/tutorials/nodetree
-		*/
-{%- endif %}
-		auto menu = this->getChildByID("bottom-menu");
-		menu->addChild(myButton);
-{% if comments %}
-		/**
-		 * The `_spr` string literal operator just prefixes the string with
-		 * your mod id followed by a slash. This is good practice for setting your own node ids.
-		*/
-{%- endif %}
-		myButton->setID("my-button"_spr);
-{% if comments %}
-		/**
-		 * We update the layout of the menu to ensure that our button is properly placed.
-		 * This is yet another Geode feature, see this page for more info about it:
-		 * https://docs.geode-sdk.org/tutorials/layouts
-		*/
-{%- endif %}
-		menu->updateLayout();
-{% if comments %}
-		/**
-		 * We return `true` to indicate that the class was properly initialized.
-		 */
-{%- endif %}
-		return true;
-	}
-{% if comments %}
-	/**
-	 * This is the callback function for the button we created earlier.
-	 * The signature for button callbacks must always be the same,
-	 * return type `void` and taking a `CCObject*`.
-	*/
-{%- endif %}
-	void onMyButton(CCObject*) {
-		FLAlertLayer::create("Geode", "Hello from my custom mod!", "OK")->show();
-	}
+
+struct MacroInput {
+    int frame;
+    bool down;
+    int button;
+    bool player2;
+};
+
+static bool g_recording = false;
+static int g_frame = 0;
+static std::vector<MacroInput> g_inputs;
+
+class $modify(GJBaseGameLayer) {
+    void processCommands(float dt) {
+        GJBaseGameLayer::processCommands(dt);
+        if (g_recording && PlayLayer::get()) g_frame++;
+    }
+
+    void handleButton(bool down, int button, bool isPlayer1) {
+        if (g_recording && PlayLayer::get()) {
+            g_inputs.push_back({g_frame, down, button, !isPlayer1});
+        }
+        GJBaseGameLayer::handleButton(down, button, isPlayer1);
+    }
+};
+
+class $modify(PlayLayer) {
+    void resetLevel() {
+        PlayLayer::resetLevel();
+        if (g_recording) {
+            g_frame = 0;
+            g_inputs.clear();
+        }
+    }
+};
+
+class $modify(MacroPauseLayer, PauseLayer) {
+    void customSetup() {
+        PauseLayer::customSetup();
+
+        auto win = CCDirector::sharedDirector()->getWinSize();
+        auto menu = CCMenu::create();
+
+        auto recSpr = ButtonSprite::create(g_recording ? "Stop Rec" : "Record");
+        auto recBtn = CCMenuItemSpriteExtra::create(
+            recSpr, this, menu_selector(MacroPauseLayer::onRecord));
+        auto expSpr = ButtonSprite::create("Export");
+        auto expBtn = CCMenuItemSpriteExtra::create(
+            expSpr, this, menu_selector(MacroPauseLayer::onExport));
+
+        menu->addChild(recBtn);
+        menu->addChild(expBtn);
+        menu->alignItemsHorizontallyWithPadding(10.f);
+        menu->setPosition({win.width / 2, 40.f});
+        this->addChild(menu);
+    }
+
+    void onRecord(CCObject*) {
+        g_recording = !g_recording;
+        if (g_recording) {
+            g_frame = 0;
+            g_inputs.clear();
+            Notification::create("Recording started", NotificationIcon::Success)->show();
+            this->onRestart(nullptr);
+        } else {
+            Notification::create("Recording stopped", NotificationIcon::Info)->show();
+            this->onResume(nullptr);
+        }
+    }
+
+    void onExport(CCObject*) {
+        if (g_inputs.empty()) {
+            Notification::create("No inputs recorded", NotificationIcon::Warning)->show();
+            return;
+        }
+        auto dir = Mod::get()->getSaveDir() / "macros";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        auto stamp = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        auto path = dir / ("macro_" + std::to_string(stamp) + ".json");
+
+        std::ofstream f(path);
+        f << "{\n  \"tps\": 240,\n  \"inputs\": [\n";
+        for (size_t i = 0; i < g_inputs.size(); i++) {
+            auto& in = g_inputs[i];
+            f << "    {\"frame\": " << in.frame
+              << ", \"down\": " << (in.down ? "true" : "false")
+              << ", \"button\": " << in.button
+              << ", \"player2\": " << (in.player2 ? "true" : "false") << "}"
+              << (i + 1 < g_inputs.size() ? "," : "") << "\n";
+        }
+        f << "  ]\n}\n";
+        f.close();
+
+        Notification::create("Macro exported", NotificationIcon::Success)->show();
+        log::info("Macro saved to {}", geode::utils::string::pathToString(path));
+    }
 };
